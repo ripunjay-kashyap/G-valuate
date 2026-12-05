@@ -71,7 +71,7 @@ Verdict screen + 1930 / WhatsApp / evidence  ◀──JSON──     └─ Gemi
 ```
 
 - **Framework:** Next.js (App Router), TypeScript, Tailwind CSS
-- **AI:** Google Gemini via `@google/genai`, structured JSON output (`responseSchema`), multimodal input (text + images). Model defaults to `gemini-flash-latest`, configurable with `GEMINI_MODEL`.
+- **AI:** Google Gemini via `@google/genai`, structured JSON output (`responseSchema`), multimodal input (text + images). Primary model `gemini-3.5-flash` with automatic fallback to `gemini-3.1-flash-lite` if it is slow or rate-limited (configurable via `GEMINI_MODEL` / `GEMINI_FALLBACK_MODEL`).
 - **Voice:** Browser Web Speech API for the spoken challenge, spoken verdict and live transcription. No extra keys.
 
 ### Project layout

@@ -1,9 +1,12 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { POLICE_FACT, scamHeadline } from "./redFlags";
+import { CAUTION_HEADLINE, CLEAR_HEADLINE, POLICE_FACT, scamHeadline } from "./redFlags";
 import type { LivenessResult, RedFlag, RiskLevel, Verdict, VerifyRequest } from "./types";
 
-// "gemini-flash-latest" always points at Google's newest Flash model; override with GEMINI_MODEL.
-const MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
+// Primary model, then a fallback used when the primary is rate-limited or unavailable.
+const MODELS = [
+  process.env.GEMINI_MODEL || "gemini-3.5-flash",
+  process.env.GEMINI_FALLBACK_MODEL || "gemini-3.1-flash-lite",
+];
 
 const SYSTEM_PROMPT = `You are Fraud Shield, protecting elderly and non-tech-savvy people in India during a live video call.
 The person may be the target of a "digital arrest" scam: fraudsters pose as police, CBI, customs, RBI or courts on a video call,
@@ -59,14 +62,27 @@ interface GeminiVerdict {
 }
 
 export async function analyzeWithGemini(req: VerifyRequest, apiKey: string): Promise<GeminiVerdict> {
-  const ai = new GoogleGenAI({ apiKey });
+  let lastError: unknown;
+  for (const model of MODELS) {
+    try {
+      return await callModel(model, req, apiKey);
+    } catch (err) {
+      lastError = err;
+      console.error(`Gemini model ${model} failed:`, err instanceof Error ? err.message.slice(0, 200) : err);
+    }
+  }
+  throw lastError;
+}
+
+async function callModel(model: string, req: VerifyRequest, apiKey: string): Promise<GeminiVerdict> {
+  const ai = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
   const note =
     req.scenario === "live"
       ? "Frames come from a live camera or screen share of the call."
       : "Frames come from a simulated demo call rendered by the app.";
 
   const response = await ai.models.generateContent({
-    model: MODEL,
+    model,
     contents: [
       {
         role: "user",
@@ -83,7 +99,7 @@ export async function analyzeWithGemini(req: VerifyRequest, apiKey: string): Pro
       responseMimeType: "application/json",
       responseSchema: RESPONSE_SCHEMA,
       temperature: 0.2,
-      httpOptions: { timeout: 20_000 },
+      httpOptions: { timeout: 10_000 },
     },
   });
 
@@ -103,10 +119,12 @@ export function mergeVerdicts(rules: Verdict, ai: GeminiVerdict): Verdict {
   );
 
   const seen = new Set<string>();
+  const norm = (t: string) => t.toLowerCase().replace(/^caller:\s*/, "").replace(/[^a-z0-9 ]/g, "").trim();
   const redFlags = [...ai.redFlags, ...rules.redFlags].filter((f) => {
-    const key = f.label.toLowerCase().slice(0, 40);
-    if (seen.has(key)) return false;
-    seen.add(key);
+    // Skip a flag whose quote overlaps one already shown (AI and rules often catch the same sentence).
+    const q = norm(f.quote);
+    if ([...seen].some((s) => q && (s.includes(q) || q.includes(s)))) return false;
+    seen.add(q || norm(f.label));
     return true;
   });
 
@@ -117,7 +135,8 @@ export function mergeVerdicts(rules: Verdict, ai: GeminiVerdict): Verdict {
   return {
     isScam,
     riskLevel: isScam ? "high" : riskLevel,
-    headline: isScam ? scamHeadline(claimsAuthority) : ai.headline || rules.headline,
+    // Fixed headlines: the app never vouches that a caller is genuine.
+    headline: isScam ? scamHeadline(claimsAuthority) : riskLevel === "medium" ? CAUTION_HEADLINE : CLEAR_HEADLINE,
     plainEnglishReason: reason,
     redFlags: redFlags.slice(0, 6),
     claimedIdentity: ai.claimedIdentity || rules.claimedIdentity,

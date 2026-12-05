@@ -49,5 +49,3 @@ next-env.d.ts
 *.md
 !README.md
 
-# local scaffold leftover
-glitchcheck-tmp/

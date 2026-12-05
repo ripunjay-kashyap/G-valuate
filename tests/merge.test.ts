@@ -31,7 +31,7 @@ describe("mergeVerdicts", () => {
       livenessResult: "passed",
     });
     expect(merged.isScam).toBe(false);
-    expect(merged.headline).toBe("NO DANGER SIGNS FOUND");
+    expect(merged.headline).toBe("NO DANGER SIGNS FOUND YET.");
     expect(merged.livenessResult).toBe("passed");
   });
 });
