@@ -49,3 +49,6 @@ next-env.d.ts
 *.md
 !README.md
 
+
+# local test audio for Voice mode
+test-audio/

@@ -5,6 +5,7 @@ import {
   captureFrame,
   createListener,
   playClip,
+  speak,
   speechRecognitionSupported,
   stopSpeaking,
   wait,
@@ -13,20 +14,23 @@ import { drawCaller, type CallerState } from "@/lib/drawCaller";
 import { CHALLENGE_AUDIO, CHALLENGE_TEXT, FAMILY_CALL, LIVE_SCAMMER_LINES, SCAM_CALL } from "@/lib/demoScripts";
 import { rulesVerdict } from "@/lib/redFlags";
 import type { Scenario, Verdict } from "@/lib/types";
-import { CheckIcon, PhoneDownIcon, ShieldIcon, VideoIcon } from "./Icons";
+import { CheckIcon, PhoneDownIcon, PhoneIcon, ShieldIcon, VideoIcon } from "./Icons";
 import VerdictScreen from "./VerdictScreen";
 
-type Mode = "demo-scam" | "demo-safe" | "live-camera" | "live-screen";
+type Mode = "demo-scam" | "demo-safe" | "live-voice" | "live-camera" | "live-screen";
 type Phase = "incoming" | "oncall" | "checking" | "verdict";
 
 const MODES: { id: Mode; label: string }[] = [
   { id: "demo-scam", label: "Scam demo" },
   { id: "demo-safe", label: "Family demo" },
+  { id: "live-voice", label: "Voice" },
   { id: "live-camera", label: "Camera" },
   { id: "live-screen", label: "Screen" },
 ];
 
 const noopSubscribe = () => () => {};
+const VOICE_CHALLENGE_TEXT =
+  "Fraud Shield is checking this call. If you are a real officer, tell us your name, your police station, and a landline number we can call you back on.";
 // The phone is laid out at a real iPhone size (360x780 screen) and scaled as a whole to fit the window,
 // so text and the caller keep their proportions on any screen.
 const PHONE_W = 388, PHONE_H = 808;
@@ -175,6 +179,16 @@ export default function GValuateApp() {
 
   async function startLive() {
     setError("");
+    if (mode === "live-voice") {
+      // Voice call on speaker next to this device: we only need the microphone (speech recognition asks for it).
+      if (!canListen) {
+        setError("Voice listening needs Chrome or Edge. You can still type what the caller says.");
+      }
+      startListening();
+      setPhase("oncall");
+      setCallStart(Date.now());
+      return;
+    }
     try {
       const stream =
         mode === "live-screen"
@@ -204,9 +218,11 @@ export default function GValuateApp() {
     setPhase("checking");
     setError("");
     setStep(0);
-    setCaption(CHALLENGE_TEXT);
+    const voiceOnly = mode === "live-voice";
+    setCaption(voiceOnly ? VOICE_CHALLENGE_TEXT : CHALLENGE_TEXT);
     callerRef.current.talking = false;
-    await playClip(CHALLENGE_AUDIO, CHALLENGE_TEXT, "app", 1.15);
+    if (voiceOnly) await speak(VOICE_CHALLENGE_TEXT, "app");
+    else await playClip(CHALLENGE_AUDIO, CHALLENGE_TEXT, "app", 1.15);
     if (run !== runRef.current) return;
 
     setStep(1);
@@ -233,10 +249,10 @@ export default function GValuateApp() {
       startListening();
       for (let i = 0; i < 3; i++) {
         await wait(1500);
-        const f = videoRef.current && captureFrame(videoRef.current);
+        const f = !voiceOnly && videoRef.current && captureFrame(videoRef.current);
         if (f) frames.push(f);
       }
-      await wait(3500);
+      await wait(voiceOnly ? 4500 : 3500);
       listenerRef.current?.stop();
     }
     if (run !== runRef.current) return;
@@ -311,6 +327,16 @@ export default function GValuateApp() {
                 ) : (
                   <video ref={videoRef} muted playsInline className="absolute inset-0 h-full w-full object-cover" />
                 )}
+                {mode === "live-voice" && phase !== "incoming" && (
+                  <div className="absolute inset-0 flex flex-col items-center bg-gradient-to-b from-[#1c2b4a] to-[#0b1020] pt-36">
+                    <span className="relative grid h-28 w-28 place-items-center rounded-full bg-[#0a84ff]/25">
+                      <span className="absolute inset-0 animate-ping rounded-full bg-[#0a84ff]/20" />
+                      <PhoneIcon size={44} />
+                    </span>
+                    <p className="mt-6 text-[20px] font-semibold">Listening to the call</p>
+                    <p className="mt-1 text-[14px] text-white/60">Keep the phone on speaker, close by</p>
+                  </div>
+                )}
 
                 {/* Status bar + Dynamic Island */}
                 <div className="absolute inset-x-0 top-0 z-30 flex h-12 items-center justify-between px-7 pt-1 text-[15px] font-semibold">
@@ -358,16 +384,18 @@ export default function GValuateApp() {
                           <ShieldIcon size={34} />
                         </div>
                         <p className="mt-5 text-[26px] font-semibold leading-tight tracking-tight">
-                          {mode === "live-screen" ? "Share the video call" : "Point the camera at the call"}
+                          {mode === "live-voice" ? "Got a suspicious call?" : mode === "live-screen" ? "Share the video call" : "Point the camera at the call"}
                         </p>
                         <p className="mt-3 text-[16px] leading-snug text-white/75">
-                          Put the call on speaker. Fraud Shield will watch the caller and listen to what they say.
+                          {mode === "live-voice"
+                            ? "Put the phone call on speaker and keep it next to this device. Fraud Shield will listen to what the caller says."
+                            : "Put the call on speaker. Fraud Shield will watch the caller and listen to what they say."}
                         </p>
                         <button
                           onClick={startLive}
                           className="mt-auto w-full rounded-[14px] bg-[#0a84ff] py-4 text-[17px] font-semibold active:opacity-80"
                         >
-                          {mode === "live-screen" ? "Share Screen" : "Start Camera"}
+                          {mode === "live-voice" ? "Start Listening" : mode === "live-screen" ? "Share Screen" : "Start Camera"}
                         </button>
                         {error && (
                           <p role="alert" className="mt-3 rounded-xl bg-[#ff3b30]/90 p-3 text-[14px]">
@@ -383,7 +411,7 @@ export default function GValuateApp() {
                 {(phase === "oncall" || phase === "checking") && (
                   <>
                     <div className="absolute left-1/2 top-12 z-20 flex max-w-[86%] -translate-x-1/2 items-center gap-2 rounded-full bg-black/40 py-1.5 pl-3.5 pr-3 backdrop-blur-xl">
-                      <p className="truncate text-[14px] font-semibold">{isDemo ? script.callerName : canListen ? "Camera and mic on" : "Camera on"}</p>
+                      <p className="truncate text-[14px] font-semibold">{isDemo ? script.callerName : mode === "live-voice" ? "Phone call on speaker" : canListen ? "Camera and mic on" : "Camera on"}</p>
                       <span className="text-[13px] tabular-nums text-white/75">{timer}</span>
                     </div>
 
@@ -464,11 +492,15 @@ export default function GValuateApp() {
                     "Gemini AI and safety rules give a plain-English answer, with one-tap help.",
                   ]
                 : [
-                    mode === "live-screen"
-                      ? "Open the video call in another window (for example WhatsApp Web) and share it."
-                      : "Point this device's camera at the phone showing the video call. Put the call on speaker.",
+                    mode === "live-voice"
+                      ? "Put the phone call on speaker and keep this device next to it."
+                      : mode === "live-screen"
+                        ? "Open the video call in another window (for example WhatsApp Web) and share it."
+                        : "Point this device's camera at the phone showing the video call. Put the call on speaker.",
                     "Let the caller talk. Their words appear in the transcript.",
-                    "Tap “Is this call real?”. Fraud Shield challenges the caller out loud.",
+                    mode === "live-voice"
+                      ? "Tap “Is this call real?”. Fraud Shield asks the caller out loud for a number to call back."
+                      : "Tap “Is this call real?”. Fraud Shield challenges the caller out loud.",
                     "A scammer refuses and threatens. Fraud Shield tells you to hang up and helps you report.",
                   ]
               ).map((t, i) => (

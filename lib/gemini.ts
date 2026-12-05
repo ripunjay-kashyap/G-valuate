@@ -20,6 +20,7 @@ Facts you must rely on:
 
 You get: (1) the call transcript as heard by the app, including the caller's reply to a verification challenge, and
 (2) up to 3 video frames taken while the caller was asked to slowly wave an open hand across their face.
+If there are no frames, it was a voice-only phone call: the caller was asked for their name, police station and a landline to call back. Judge on the words only.
 
 Judge mainly on WHAT THE CALLER SAYS AND DEMANDS. Video is a secondary signal: note visible warping or glitches when the hand crosses the face,
 obviously staged "police station" backdrops, or a caller who does not perform the check. Do not claim certainty about deepfakes.
