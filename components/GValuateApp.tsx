@@ -10,55 +10,51 @@ import {
   stopSpeaking,
   wait,
 } from "@/lib/browser";
+import {
+  formatCallTimer,
+  isDemoMode,
+  MODES,
+  phoneScaleFor,
+  verdictClip,
+  verdictSpeech,
+  VOICE_CHALLENGE_TEXT,
+  type Mode,
+  type Phase,
+} from "@/lib/callFlow";
+import { CHALLENGE_AUDIO, CHALLENGE_TEXT, FAMILY_CALL, SCAM_CALL } from "@/lib/demoScripts";
 import { drawCaller, type CallerState } from "@/lib/drawCaller";
-import { CHALLENGE_AUDIO, CHALLENGE_TEXT, FAMILY_CALL, LIVE_SCAMMER_LINES, SCAM_CALL } from "@/lib/demoScripts";
 import { rulesVerdict } from "@/lib/redFlags";
 import type { Scenario, Verdict } from "@/lib/types";
-import { CheckIcon, PhoneDownIcon, PhoneIcon, ShieldIcon, VideoIcon } from "./Icons";
+import CallControls from "./CallControls";
+import { PhoneIcon } from "./Icons";
+import IncomingCall from "./IncomingCall";
+import PhoneFrame from "./PhoneFrame";
+import SidePanel from "./SidePanel";
 import VerdictScreen from "./VerdictScreen";
 
-type Mode = "demo-scam" | "demo-safe" | "live-voice" | "live-camera" | "live-screen";
-type Phase = "incoming" | "oncall" | "checking" | "verdict";
+/** Longest wait for the server before the on-device safety rules answer instead. */
+const VERIFY_TIMEOUT_MS = 25_000;
 
-const MODES: { id: Mode; label: string }[] = [
-  { id: "demo-scam", label: "Scam demo" },
-  { id: "demo-safe", label: "Family demo" },
-  { id: "live-voice", label: "Voice" },
-  { id: "live-camera", label: "Camera" },
-  { id: "live-screen", label: "Screen" },
-];
-
+// Browser state is read through useSyncExternalStore, so the server render and hydration agree.
 const noopSubscribe = () => () => {};
-const VOICE_CHALLENGE_TEXT =
-  "Fraud Shield is checking this call. If you are a real officer, tell us your name, your police station, and a landline number we can call you back on.";
-// The phone is laid out at a real iPhone size (360x780 screen) and scaled as a whole to fit the window,
-// so text and the caller keep their proportions on any screen.
-const PHONE_W = 388, PHONE_H = 808;
-const subscribeResize = (cb: () => void) => {
-  window.addEventListener("resize", cb);
-  return () => window.removeEventListener("resize", cb);
+const subscribeResize = (onChange: () => void) => {
+  window.addEventListener("resize", onChange);
+  return () => window.removeEventListener("resize", onChange);
 };
-const phoneScale = () => {
-  const byHeight = (window.innerHeight - 92) / PHONE_H;
-  // From 768px the phone gets the left 40% column of the 1152px-wide layout (minus padding and gap).
-  const column = (Math.min(window.innerWidth, 1152) - 40 - 32) * 0.4;
-  const byWidth = (window.innerWidth >= 768 ? column : window.innerWidth - 24) / PHONE_W;
-  return Math.round(Math.max(0.4, Math.min(1.2, byHeight, byWidth)) * 100) / 100;
+const phoneScale = () => phoneScaleFor(window.innerWidth, window.innerHeight);
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+const subscribeReducedMotion = (onChange: () => void) => {
+  const query = window.matchMedia(REDUCED_MOTION);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
 };
+const prefersReducedMotion = () => window.matchMedia(REDUCED_MOTION).matches;
 
-/** Pre-generated Gemini TTS clip for each kind of verdict (the on-screen text stays detailed). */
-function verdictClip(v: Verdict): string {
-  if (v.isScam) return v.headline.includes("POLICE") ? "/audio/verdict-police.m4a" : "/audio/verdict-scam.m4a";
-  return v.riskLevel === "medium" ? "/audio/verdict-caution.m4a" : "/audio/verdict-clear.m4a";
-}
-
-/** Browser-voice fallback if a clip cannot play. */
-function verdictSpeech(v: Verdict): string {
-  return v.isScam
-    ? `${v.headline} Do not send any money. Do not share any OTP. Call 1930 for help.`
-    : `${v.headline} ${v.plainEnglishReason}`;
-}
-
+/**
+ * The check is a small state machine: incoming → oncall (caller talks) → checking
+ * (challenge, capture, verify) → verdict. `runRef` is bumped whenever the flow is cancelled,
+ * so async steps that are still running notice and stop.
+ */
 export default function GValuateApp() {
   const [mode, setMode] = useState<Mode>("demo-scam");
   const [phase, setPhase] = useState<Phase>("incoming");
@@ -72,18 +68,18 @@ export default function GValuateApp() {
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const linesRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const listenerRef = useRef<ReturnType<typeof createListener>>(null);
   const runRef = useRef(0);
   const transcriptRef = useRef("");
   const callerRef = useRef<CallerState>({ kind: "officer", talking: false, glitch: false, waving: false });
 
-  const isDemo = mode === "demo-scam" || mode === "demo-safe";
+  const isDemo = isDemoMode(mode);
   const script = mode === "demo-safe" ? FAMILY_CALL : SCAM_CALL;
 
   const canListen = useSyncExternalStore(noopSubscribe, speechRecognitionSupported, () => true);
   const scale = useSyncExternalStore(subscribeResize, phoneScale, () => 1);
+  const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, () => false);
 
   const setTranscriptText = (text: string) => {
     transcriptRef.current = text;
@@ -116,12 +112,6 @@ export default function GValuateApp() {
 
   useEffect(() => stopEverything, [stopEverything]);
 
-  // Keep the newest caller line in view inside the transcript box (never scrolls the page).
-  useEffect(() => {
-    const el = linesRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [transcript]);
-
   // Call timer, like the phone's own call screen.
   useEffect(() => {
     if (callStart === null || phase === "verdict") return;
@@ -129,10 +119,12 @@ export default function GValuateApp() {
     return () => clearInterval(id);
   }, [callStart, phase]);
 
-  // Demo-mode video: animate the simulated caller on a canvas.
+  // Demo-mode video: animate the simulated caller. Paused while the verdict covers the screen.
+  const animateCaller = isDemo && phase !== "verdict";
   useEffect(() => {
-    if (!isDemo) return;
+    if (!animateCaller) return;
     callerRef.current.kind = script.kind;
+    callerRef.current.calm = reducedMotion;
     let frame = 0;
     const loop = (t: number) => {
       const ctx = canvasRef.current?.getContext("2d");
@@ -141,7 +133,7 @@ export default function GValuateApp() {
     };
     frame = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(frame);
-  }, [isDemo, script.kind]);
+  }, [animateCaller, script.kind, reducedMotion]);
 
   function switchMode(next: Mode) {
     reset();
@@ -180,10 +172,8 @@ export default function GValuateApp() {
   async function startLive() {
     setError("");
     if (mode === "live-voice") {
-      // Voice call on speaker next to this device: we only need the microphone (speech recognition asks for it).
-      if (!canListen) {
-        setError("Voice listening needs Chrome or Edge. You can still type what the caller says.");
-      }
+      // Voice call on speaker next to this device: only the microphone is needed (speech recognition asks for it).
+      if (!canListen) setError("Voice listening needs Chrome or Edge. You can still type what the caller says.");
       startListening();
       setPhase("oncall");
       setCallStart(Date.now());
@@ -211,6 +201,60 @@ export default function GValuateApp() {
     }
   }
 
+  /** Demo: the simulated caller answers the challenge while 3 frames are captured from the canvas. */
+  async function captureDemoReply(run: number): Promise<string[]> {
+    const frames: string[] = [];
+    const officer = script.kind === "officer";
+    callerRef.current.glitch = officer;
+    callerRef.current.waving = !officer;
+    const grab = (async () => {
+      for (let i = 0; i < 3; i++) {
+        await wait(900);
+        const frame = canvasRef.current && captureFrame(canvasRef.current);
+        if (frame) frames.push(frame);
+      }
+    })();
+    for (const [i, line] of script.replyToCheck.entries()) {
+      await sayAsCaller(line, `/audio/${script.audioPrefix}-reply-${i}.m4a`, run);
+    }
+    await grab;
+    callerRef.current.glitch = false;
+    callerRef.current.waving = false;
+    return frames;
+  }
+
+  /** Live: listen to the real caller's reply and capture 3 frames (none for a voice-only call). */
+  async function captureLiveReply(voiceOnly: boolean): Promise<string[]> {
+    const frames: string[] = [];
+    startListening();
+    for (let i = 0; i < 3; i++) {
+      await wait(1500);
+      const frame = !voiceOnly && videoRef.current && captureFrame(videoRef.current);
+      if (frame) frames.push(frame);
+    }
+    await wait(voiceOnly ? 4500 : 3500);
+    listenerRef.current?.stop();
+    return frames;
+  }
+
+  /** Asks the server for a verdict; if it fails or is too slow, the on-device rules answer. */
+  async function verify(frames: string[]): Promise<Verdict> {
+    const scenario: Scenario = isDemoMode(mode) ? mode : "live";
+    try {
+      const res = await fetch("/api/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcript: transcriptRef.current, frames, scenario }),
+        signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `HTTP ${res.status}`);
+      return (await res.json()) as Verdict;
+    } catch (e) {
+      console.error(e);
+      return rulesVerdict(transcriptRef.current); // offline fallback keeps the person protected
+    }
+  }
+
   async function runCheck() {
     const run = ++runRef.current; // also stops the demo script mid-sentence
     stopSpeaking();
@@ -226,52 +270,11 @@ export default function GValuateApp() {
     if (run !== runRef.current) return;
 
     setStep(1);
-    const frames: string[] = [];
-
-    if (isDemo) {
-      const officer = script.kind === "officer";
-      callerRef.current.glitch = officer;
-      callerRef.current.waving = !officer;
-      const grab = (async () => {
-        for (let i = 0; i < 3; i++) {
-          await wait(900);
-          const f = canvasRef.current && captureFrame(canvasRef.current);
-          if (f) frames.push(f);
-        }
-      })();
-      for (const [i, line] of script.replyToCheck.entries()) {
-        await sayAsCaller(line, `/audio/${script.audioPrefix}-reply-${i}.m4a`, run);
-      }
-      await grab;
-      callerRef.current.glitch = false;
-      callerRef.current.waving = false;
-    } else {
-      startListening();
-      for (let i = 0; i < 3; i++) {
-        await wait(1500);
-        const f = !voiceOnly && videoRef.current && captureFrame(videoRef.current);
-        if (f) frames.push(f);
-      }
-      await wait(voiceOnly ? 4500 : 3500);
-      listenerRef.current?.stop();
-    }
+    const frames = isDemo ? await captureDemoReply(run) : await captureLiveReply(voiceOnly);
     if (run !== runRef.current) return;
 
     setStep(2);
-    const scenario: Scenario = isDemo ? mode : "live";
-    let result: Verdict;
-    try {
-      const res = await fetch("/api/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ transcript: transcriptRef.current, frames, scenario }),
-      });
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `HTTP ${res.status}`);
-      result = await res.json();
-    } catch (e) {
-      console.error(e);
-      result = rulesVerdict(transcriptRef.current); // offline fallback keeps the person protected
-    }
+    const result = await verify(frames);
     if (run !== runRef.current) return;
 
     setVerdict(result);
@@ -281,28 +284,31 @@ export default function GValuateApp() {
   }
 
   const elapsed = callStart && now ? Math.max(0, Math.floor((now - callStart) / 1000)) : 0;
-  const timer = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
-  const lines = transcript
-    .split("\n")
-    .map((l) => l.replace(/^Caller:\s*/, "").trim())
-    .filter(Boolean);
-  const STEPS = ["Asking the caller to prove they are real", "Watching and listening to the reply", "Deciding if the call is safe"];
+  const onCall = phase === "oncall" || phase === "checking";
+  const callTitle = isDemo
+    ? script.callerName
+    : mode === "live-voice"
+      ? "Phone call on speaker"
+      : canListen
+        ? "Camera and mic on"
+        : "Camera on";
 
   return (
     <div className="min-h-screen bg-[#f2f2f7] text-[#1c1c1e]">
       <header className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 pt-4 pb-1">
         <div className="flex items-center gap-3">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/logo.svg" alt="G-valuate logo" width={48} height={48} className="h-12 w-12 rounded-[14px] shadow-md" />
+          {/* eslint-disable-next-line @next/next/no-img-element -- tiny static SVG, nothing to optimise */}
+          <img src="/logo.svg" alt="" width={48} height={48} className="h-12 w-12 rounded-[14px] shadow-md" />
           <div>
             <h1 className="text-[22px] font-bold leading-tight tracking-tight">G-valuate</h1>
             <p className="text-[15px] text-[#6e6e73]">Fraud Shield for &ldquo;digital arrest&rdquo; video calls</p>
           </div>
         </div>
-        <nav aria-label="Choose demo or live mode" className="flex rounded-[10px] bg-[#e3e3e8] p-[3px]">
+        <div role="group" aria-label="Choose demo or live mode" className="flex rounded-[10px] bg-[#e3e3e8] p-[3px]">
           {MODES.map((m) => (
             <button
               key={m.id}
+              type="button"
               onClick={() => switchMode(m.id)}
               aria-pressed={mode === m.id}
               className={`rounded-[8px] px-3.5 py-1.5 text-[14px] font-medium transition-all ${
@@ -312,268 +318,82 @@ export default function GValuateApp() {
               {m.label}
             </button>
           ))}
-        </nav>
+        </div>
       </header>
 
       <main className="mx-auto grid max-w-6xl gap-8 px-5 pt-3 pb-5 md:grid-cols-[2fr_3fr] md:items-start">
-        {/* iPhone */}
-        <section aria-label="Phone screen" className="mx-auto md:sticky md:top-3" style={{ zoom: scale }}>
-          <div className="rounded-[3.4rem] bg-[#3a3a3c] p-[3px] shadow-[0_30px_60px_-15px_rgba(0,0,0,0.35)]">
-            <div className="rounded-[3.25rem] bg-black p-[11px]">
-              <div className="relative h-[780px] w-[360px] overflow-hidden rounded-[2.6rem] bg-black text-white">
-                {isDemo ? (
-                  <canvas ref={canvasRef} width={360} height={780} className="absolute inset-0 h-full w-full object-cover" />
-                ) : (
-                  <video ref={videoRef} muted playsInline className="absolute inset-0 h-full w-full object-cover" />
-                )}
-                {mode === "live-voice" && phase !== "incoming" && (
-                  <div className="absolute inset-0 flex flex-col items-center bg-gradient-to-b from-[#1c2b4a] to-[#0b1020] pt-36">
-                    <span className="relative grid h-28 w-28 place-items-center rounded-full bg-[#0a84ff]/25">
-                      <span className="absolute inset-0 animate-ping rounded-full bg-[#0a84ff]/20" />
-                      <PhoneIcon size={44} />
-                    </span>
-                    <p className="mt-6 text-[20px] font-semibold">Listening to the call</p>
-                    <p className="mt-1 text-[14px] text-white/60">Keep the phone on speaker, close by</p>
-                  </div>
-                )}
-
-                {/* Status bar + Dynamic Island */}
-                <div className="absolute inset-x-0 top-0 z-30 flex h-12 items-center justify-between px-7 pt-1 text-[15px] font-semibold">
-                  <span>9:41</span>
-                  <span className="flex items-center gap-1.5" aria-hidden="true">
-                    <span className="flex items-end gap-[2px]">
-                      {[4, 6, 8, 10].map((h) => (
-                        <span key={h} className="w-[3px] rounded-sm bg-white" style={{ height: h }} />
-                      ))}
-                    </span>
-                    <span className="ml-1 h-[11px] w-[22px] rounded-[3px] border border-white/60 p-[1.5px]">
-                      <span className="block h-full w-3/4 rounded-[1px] bg-white" />
-                    </span>
-                  </span>
-                </div>
-                <div className="absolute left-1/2 top-[11px] z-30 h-[30px] w-[100px] -translate-x-1/2 rounded-full bg-black" />
-
-                {/* Incoming call */}
-                {phase === "incoming" && (
-                  <div className="absolute inset-0 z-20 flex flex-col bg-black/45 px-6 pb-10 pt-20 text-center backdrop-blur-2xl">
-                    {isDemo ? (
-                      <>
-                        <p className="text-[15px] text-white/70">Video call</p>
-                        <p className="mt-1 text-[34px] font-semibold leading-tight tracking-tight">{script.callerName}</p>
-                        <p className="mt-1 text-[15px] text-white/70">{script.callerSubtitle.replace(" · Video call", "")}</p>
-                        <div className="mt-auto grid grid-cols-2 gap-6 px-4">
-                          <button onClick={reset} className="flex flex-col items-center gap-2" aria-label="Decline call">
-                            <span className="grid h-[72px] w-[72px] place-items-center rounded-full bg-[#ff3b30]">
-                              <PhoneDownIcon size={30} />
-                            </span>
-                            <span className="text-[13px]">Decline</span>
-                          </button>
-                          <button onClick={answerDemoCall} className="flex flex-col items-center gap-2" aria-label="Accept call">
-                            <span className="grid h-[72px] w-[72px] place-items-center rounded-full bg-[#34c759]">
-                              <VideoIcon size={30} />
-                            </span>
-                            <span className="text-[13px]">Accept</span>
-                          </button>
-                        </div>
-                        <p className="mt-6 text-[12px] text-white/50">Simulated call · turn your sound on</p>
-                      </>
-                    ) : (
-                      <>
-                        <div className="mx-auto mt-6 grid h-16 w-16 place-items-center rounded-[18px] bg-gradient-to-b from-[#0a84ff] to-[#0040dd]">
-                          <ShieldIcon size={34} />
-                        </div>
-                        <p className="mt-5 text-[26px] font-semibold leading-tight tracking-tight">
-                          {mode === "live-voice" ? "Got a suspicious call?" : mode === "live-screen" ? "Share the video call" : "Point the camera at the call"}
-                        </p>
-                        <p className="mt-3 text-[16px] leading-snug text-white/75">
-                          {mode === "live-voice"
-                            ? "Put the phone call on speaker and keep it next to this device. Fraud Shield will listen to what the caller says."
-                            : "Put the call on speaker. Fraud Shield will watch the caller and listen to what they say."}
-                        </p>
-                        <button
-                          onClick={startLive}
-                          className="mt-auto w-full rounded-[14px] bg-[#0a84ff] py-4 text-[17px] font-semibold active:opacity-80"
-                        >
-                          {mode === "live-voice" ? "Start Listening" : mode === "live-screen" ? "Share Screen" : "Start Camera"}
-                        </button>
-                        {error && (
-                          <p role="alert" className="mt-3 rounded-xl bg-[#ff3b30]/90 p-3 text-[14px]">
-                            {error}
-                          </p>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-
-                {/* On call / checking */}
-                {(phase === "oncall" || phase === "checking") && (
-                  <>
-                    <div className="absolute left-1/2 top-12 z-20 flex max-w-[86%] -translate-x-1/2 items-center gap-2 rounded-full bg-black/40 py-1.5 pl-3.5 pr-3 backdrop-blur-xl">
-                      <p className="truncate text-[14px] font-semibold">{isDemo ? script.callerName : mode === "live-voice" ? "Phone call on speaker" : canListen ? "Camera and mic on" : "Camera on"}</p>
-                      <span className="text-[13px] tabular-nums text-white/75">{timer}</span>
-                    </div>
-
-                    <div className="absolute inset-x-3 bottom-3 z-20 space-y-2.5">
-                      {caption && (
-                        <p aria-live="polite" className="rounded-[16px] bg-black/55 px-3.5 py-2 text-[15px] leading-snug backdrop-blur-xl">
-                          <span className="line-clamp-3">{caption}</span>
-                        </p>
-                      )}
-                      <div className="rounded-[22px] bg-[#1c1c1e]/80 p-2.5 backdrop-blur-2xl">
-                        <div className="mb-2 flex items-center justify-between px-1">
-                          <span className="flex items-center gap-1.5 text-[13px] font-medium text-[#30d158]">
-                            <ShieldIcon size={15} /> Fraud Shield is on
-                          </span>
-                          {phase === "oncall" && (
-                            <button
-                              onClick={reset}
-                              className="flex items-center gap-1 rounded-full bg-[#ff3b30] px-3 py-1 text-[13px] font-semibold"
-                              aria-label="End call"
-                            >
-                              <PhoneDownIcon size={14} /> End
-                            </button>
-                          )}
-                        </div>
-                        {phase === "oncall" ? (
-                          <button
-                            onClick={runCheck}
-                            className="w-full rounded-[16px] bg-[#ffd60a] px-4 py-2.5 text-[#1c1c1e] shadow-lg transition active:scale-[0.98]"
-                          >
-                            <span className="block text-[21px] font-extrabold leading-tight tracking-tight">Is this call real?</span>
-                            <span className="block text-[13px] font-semibold opacity-75">Tap to check now</span>
-                          </button>
-                        ) : (
-                          <ol role="status" aria-live="polite" className="space-y-2 px-1 py-0.5">
-                            {STEPS.map((label, i) => (
-                              <li key={label} className={`flex items-center gap-3 text-[15px] ${i > step ? "text-white/40" : ""}`}>
-                                <span className="grid h-6 w-6 shrink-0 place-items-center">
-                                  {i < step ? (
-                                    <span className="grid h-6 w-6 place-items-center rounded-full bg-[#30d158] text-black">
-                                      <CheckIcon size={15} strokeWidth={3} />
-                                    </span>
-                                  ) : i === step ? (
-                                    <span className="h-5 w-5 animate-spin rounded-full border-[2.5px] border-white/25 border-t-white" />
-                                  ) : (
-                                    <span className="h-2 w-2 rounded-full bg-white/30" />
-                                  )}
-                                </span>
-                                {label}
-                              </li>
-                            ))}
-                          </ol>
-                        )}
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {phase === "verdict" && verdict && (
-                  <VerdictScreen verdict={verdict} transcript={transcript} onRestart={reset} />
-                )}
-
-                <div className="absolute bottom-2 left-1/2 z-40 h-[5px] w-[130px] -translate-x-1/2 rounded-full bg-white/70" />
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Side panel */}
-        <aside className="space-y-5">
-          <div className="rounded-[20px] bg-white p-5 shadow-sm">
-            <h2 className="text-[20px] font-bold tracking-tight">How it works</h2>
-            <ol className="mt-3 space-y-3">
-              {(isDemo
-                ? [
-                    "Accept the call and listen to the caller.",
-                    "Tap the yellow “Is this call real?” button.",
-                    "Fraud Shield asks the caller out loud to wave a hand and give a call-back number, then watches and listens.",
-                    "You get a clear answer: hang up, or it looks safe. Help is one tap away.",
-                  ]
-                : [
-                    mode === "live-voice"
-                      ? "Put the phone call on speaker and keep this device next to it."
-                      : mode === "live-screen"
-                        ? "Open the video call in another window (for example WhatsApp Web) and share it."
-                        : "Point this device's camera at the phone showing the video call. Put the call on speaker.",
-                    "Let the caller talk. Their words appear in the transcript.",
-                    mode === "live-voice"
-                      ? "Tap “Is this call real?”. Fraud Shield asks the caller out loud for a number to call back."
-                      : "Tap “Is this call real?”. Fraud Shield challenges the caller out loud.",
-                    "A scammer refuses and threatens. Fraud Shield tells you to hang up and helps you report.",
-                  ]
-              ).map((t, i) => (
-                <li key={t} className="flex gap-3 text-[16px] leading-snug text-[#3a3a3c]">
-                  <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#0a84ff] text-[13px] font-semibold text-white">
-                    {i + 1}
-                  </span>
-                  {t}
-                </li>
-              ))}
-            </ol>
-          </div>
-
-          {!isDemo && (
-            <div className="rounded-[20px] bg-white p-5 shadow-sm">
-              <h2 className="text-[20px] font-bold tracking-tight">Try it yourself</h2>
-              <p className="mt-1 text-[15px] text-[#6e6e73]">Read these lines aloud as the scammer.</p>
-              <ul className="mt-3 space-y-2">
-                {LIVE_SCAMMER_LINES.map((l) => (
-                  <li key={l} className="rounded-[14px] bg-[#f2f2f7] px-3.5 py-2.5 text-[15px] leading-snug">
-                    {l}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <div className="rounded-[20px] bg-white p-5 shadow-sm">
-            <div className="flex items-baseline justify-between">
-              <label htmlFor="transcript" className="text-[20px] font-bold tracking-tight">
-                What the caller said
-              </label>
-              {(phase === "oncall" || phase === "checking") && (
-                <span className="flex items-center gap-1.5 text-[13px] font-medium text-[#ff3b30]">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-[#ff3b30]" /> Live
-                </span>
-              )}
-            </div>
-            {isDemo ? (
-              <div ref={linesRef} className="mt-3 flex max-h-64 min-h-24 flex-col gap-2 overflow-y-auto scroll-smooth" aria-live="polite">
-                {lines.length === 0 && <p className="text-[15px] text-[#8e8e93]">The call transcript will appear here.</p>}
-                {lines.map((l, i) => (
-                  <p key={i} className="max-w-[90%] rounded-[18px] rounded-bl-[6px] bg-[#e9e9eb] px-3.5 py-2 text-[15px] leading-snug">
-                    {l}
-                  </p>
-                ))}
-              </div>
-            ) : (
-              <>
-                {!canListen && (
-                  <p className="mt-2 text-[14px] text-[#c93400]">
-                    Voice listening needs Chrome or Edge. You can type what the caller says instead.
-                  </p>
-                )}
-                <textarea
-                  id="transcript"
-                  value={transcript}
-                  onChange={(e) => setTranscriptText(e.target.value)}
-                  placeholder="Listening… or type the caller's words here."
-                  className="mt-3 h-44 w-full resize-none rounded-[14px] bg-[#f2f2f7] p-3.5 text-[15px] outline-none focus:ring-2 focus:ring-[#0a84ff]"
+        <PhoneFrame
+          scale={scale}
+          background={
+            <>
+              {isDemo ? (
+                <canvas
+                  ref={canvasRef}
+                  width={360}
+                  height={780}
+                  role="img"
+                  aria-label={`Simulated video call from ${script.callerName}`}
+                  className="absolute inset-0 h-full w-full object-cover"
                 />
-              </>
-            )}
-          </div>
+              ) : (
+                <video
+                  ref={videoRef}
+                  muted
+                  playsInline
+                  aria-label="Live view of the call being checked"
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              )}
+              {mode === "live-voice" && phase !== "incoming" && <VoiceCallScreen />}
+            </>
+          }
+        >
+          {phase === "incoming" && (
+            <IncomingCall
+              mode={mode}
+              script={script}
+              error={error}
+              onAccept={answerDemoCall}
+              onDecline={reset}
+              onStartLive={startLive}
+            />
+          )}
+          {onCall && (
+            <CallControls
+              title={callTitle}
+              timer={formatCallTimer(elapsed)}
+              caption={caption}
+              checking={phase === "checking"}
+              step={step}
+              onEnd={reset}
+              onCheck={runCheck}
+            />
+          )}
+          {phase === "verdict" && verdict && <VerdictScreen verdict={verdict} transcript={transcript} onRestart={reset} />}
+        </PhoneFrame>
 
-          <p className="px-1 text-[14px] leading-snug text-[#6e6e73]">
-            Real Indian police, CBI and courts never arrest anyone on a video call. If in doubt, hang up and call{" "}
-            <a href="tel:1930" className="font-semibold text-[#0a84ff]">
-              1930
-            </a>
-            .
-          </p>
-        </aside>
+        <SidePanel
+          mode={mode}
+          live={onCall}
+          transcript={transcript}
+          canListen={canListen}
+          onTranscriptChange={setTranscriptText}
+        />
       </main>
+    </div>
+  );
+}
+
+/** Voice mode has no video: show that the app is listening to the call on speaker. */
+function VoiceCallScreen() {
+  return (
+    <div className="absolute inset-0 flex flex-col items-center bg-gradient-to-b from-[#1c2b4a] to-[#0b1020] pt-36">
+      <span aria-hidden="true" className="relative grid h-28 w-28 place-items-center rounded-full bg-[#0a84ff]/25">
+        <span className="absolute inset-0 animate-ping rounded-full bg-[#0a84ff]/20" />
+        <PhoneIcon size={44} />
+      </span>
+      <p className="mt-6 text-[20px] font-semibold">Listening to the call</p>
+      <p className="mt-1 text-[14px] text-white/70">Keep the phone on speaker, close by</p>
     </div>
   );
 }

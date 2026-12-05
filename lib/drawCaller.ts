@@ -5,6 +5,8 @@ export interface CallerState {
   talking: boolean;
   glitch: boolean;
   waving: boolean;
+  /** Reduced motion: the glitch changes a few times a second instead of on every frame. */
+  calm?: boolean;
 }
 
 /*
@@ -647,18 +649,30 @@ export function drawCaller(ctx: CanvasRenderingContext2D, w: number, h: number, 
 
   // Deepfake-style breakdown: slices tear sideways, colour channels split
   if (s.glitch) {
+    const rand = s.calm ? seededRandom(Math.floor(t / 400)) : Math.random;
     const headY = h * 0.4, headR = w * 0.165, cx = w / 2;
     for (let i = 0; i < 7; i++) {
-      const y = Math.random() * h;
-      const sliceH = 6 + Math.random() * 30;
-      const dx = (Math.random() - 0.5) * w * 0.25;
+      const y = rand() * h;
+      const sliceH = 6 + rand() * 30;
+      const dx = (rand() - 0.5) * w * 0.25;
       ctx.drawImage(ctx.canvas, 0, y, w, sliceH, dx, y, w, sliceH);
     }
     ctx.globalAlpha = 0.25;
     ctx.fillStyle = "#ff00ff";
-    ctx.fillRect(cx - headR + Math.random() * 10, headY - headR, headR * 2, headR * 2);
+    ctx.fillRect(cx - headR + rand() * 10, headY - headR, headR * 2, headR * 2);
     ctx.fillStyle = "#00ffff";
-    ctx.fillRect(cx - headR - Math.random() * 10, headY - headR, headR * 2, headR * 2);
+    ctx.fillRect(cx - headR - rand() * 10, headY - headR, headR * 2, headR * 2);
     ctx.globalAlpha = 1;
   }
+}
+
+/** Small deterministic PRNG (mulberry32): the same seed gives the same glitch pattern. */
+function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let x = Math.imul(a ^ (a >>> 15), a | 1);
+    x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
 }
