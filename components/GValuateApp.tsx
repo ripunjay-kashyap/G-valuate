@@ -4,13 +4,14 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import {
   captureFrame,
   createListener,
+  playClip,
   speak,
   speechRecognitionSupported,
   stopSpeaking,
   wait,
 } from "@/lib/browser";
 import { drawCaller, type CallerState } from "@/lib/drawCaller";
-import { CHALLENGE_TEXT, FAMILY_CALL, LIVE_SCAMMER_LINES, SCAM_CALL } from "@/lib/demoScripts";
+import { CHALLENGE_AUDIO, CHALLENGE_TEXT, FAMILY_CALL, LIVE_SCAMMER_LINES, SCAM_CALL } from "@/lib/demoScripts";
 import { rulesVerdict } from "@/lib/redFlags";
 import type { Scenario, Verdict } from "@/lib/types";
 import VerdictScreen from "./VerdictScreen";
@@ -98,12 +99,12 @@ export default function GValuateApp() {
     setMode(next);
   }
 
-  async function sayAsCaller(line: string, run: number) {
+  async function sayAsCaller(line: string, clip: string, run: number) {
     if (run !== runRef.current) return;
     callerRef.current.talking = true;
     setCaption(line);
     appendLine(`Caller: ${line}`);
-    await speak(line, script.kind);
+    await playClip(clip, line, script.kind);
     callerRef.current.talking = false;
     await wait(250);
   }
@@ -111,9 +112,9 @@ export default function GValuateApp() {
   async function answerDemoCall() {
     setPhase("oncall");
     const run = runRef.current;
-    for (const line of script.opening) {
+    for (const [i, line] of script.opening.entries()) {
       if (run !== runRef.current) return;
-      await sayAsCaller(line, run);
+      await sayAsCaller(line, `/audio/${script.audioPrefix}-${i}.m4a`, run);
     }
   }
 
@@ -158,7 +159,7 @@ export default function GValuateApp() {
     setStatus("Asking the caller to prove they are real…");
     setCaption(CHALLENGE_TEXT);
     callerRef.current.talking = false;
-    await speak(CHALLENGE_TEXT, "app");
+    await playClip(CHALLENGE_AUDIO, CHALLENGE_TEXT, "app", 1.15);
     if (run !== runRef.current) return;
 
     setStatus("Watching and listening to the caller…");
@@ -175,7 +176,9 @@ export default function GValuateApp() {
           if (f) frames.push(f);
         }
       })();
-      for (const line of script.replyToCheck) await sayAsCaller(line, run);
+      for (const [i, line] of script.replyToCheck.entries()) {
+        await sayAsCaller(line, `/audio/${script.audioPrefix}-reply-${i}.m4a`, run);
+      }
       await grab;
       callerRef.current.glitch = false;
       callerRef.current.waving = false;

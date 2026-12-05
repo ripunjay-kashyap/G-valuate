@@ -38,7 +38,38 @@ export function speak(text: string, role: VoiceRole = "app"): Promise<void> {
   });
 }
 
+let currentClip: HTMLAudioElement | null = null;
+
+/**
+ * Plays a pre-generated voice clip (Gemini TTS). Falls back to the browser voice
+ * if the clip cannot play, so the demo never goes silent.
+ */
+export function playClip(src: string, fallbackText: string, role: VoiceRole, playbackRate = 1): Promise<void> {
+  return new Promise((resolve) => {
+    const audio = new Audio(src);
+    audio.playbackRate = playbackRate;
+    currentClip = audio;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (currentClip === audio) currentClip = null;
+      resolve();
+    };
+    audio.onended = finish;
+    audio.onpause = finish; // stopSpeaking() pauses the clip
+    audio.onerror = () => {
+      if (finished) return;
+      finished = true;
+      speak(fallbackText, role).then(resolve);
+    };
+    audio.play().catch(() => audio.onerror?.(new Event("error")));
+  });
+}
+
 export function stopSpeaking() {
+  currentClip?.pause();
+  currentClip = null;
   if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
 }
 
