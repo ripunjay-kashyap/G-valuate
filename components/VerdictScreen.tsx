@@ -45,11 +45,27 @@ export default function VerdictScreen({ verdict, transcript, onRestart }: Props)
     <div role="alert" className={`absolute inset-0 flex flex-col gap-4 overflow-y-auto p-5 ${tone}`}>
       <h2 className="text-3xl font-black leading-tight">{verdict.headline}</h2>
 
+      {verdict.isScam && (
+        <a href="tel:1930" className={`${bigAction} bg-white text-red-700`}>
+          📞 Call 1930 Cyber Helpline
+        </a>
+      )}
+      {verdict.isScam && (
+        <a
+          href={`https://wa.me/?text=${encodeURIComponent(familyAlertMessage(verdict))}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`${bigAction} bg-green-600 text-white`}
+        >
+          💬 Alert my family on WhatsApp
+        </a>
+      )}
+
       <div className="rounded-2xl bg-white p-4 text-slate-900">
         <p className="text-lg font-semibold leading-snug">{verdict.plainEnglishReason}</p>
         {verdict.redFlags.length > 0 && (
           <ul className="mt-3 space-y-2 text-base">
-            {verdict.redFlags.slice(0, 4).map((f) => (
+            {verdict.redFlags.slice(0, 3).map((f) => (
               <li key={f.label} className="border-l-4 border-red-600 pl-2">
                 <span className="font-semibold">{f.label}</span>
                 {f.quote && <span className="block text-sm text-slate-600">&ldquo;{f.quote}&rdquo;</span>}
@@ -59,19 +75,14 @@ export default function VerdictScreen({ verdict, transcript, onRestart }: Props)
         )}
       </div>
 
-      <a href="tel:1930" className={`${bigAction} bg-white text-red-700`}>
-        📞 Call 1930 Cyber Helpline
-      </a>
+      {!verdict.isScam && (
+        <a href="tel:1930" className={`${bigAction} bg-white text-red-700`}>
+          📞 Call 1930 Cyber Helpline
+        </a>
+      )}
+
       {verdict.isScam && (
         <>
-          <a
-            href={`https://wa.me/?text=${encodeURIComponent(familyAlertMessage(verdict))}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={`${bigAction} bg-green-600 text-white`}
-          >
-            💬 Alert my family on WhatsApp
-          </a>
           <div className="grid grid-cols-2 gap-3">
             <button onClick={copyEvidence} className="rounded-2xl bg-slate-950/70 px-3 py-3 font-bold">
               {copied ? "✅ Copied" : "📋 Copy evidence"}

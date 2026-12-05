@@ -42,7 +42,7 @@ export const FAMILY_CALL: DemoScript = {
 export const CHALLENGE_AUDIO = "/audio/challenge.m4a";
 
 export const CHALLENGE_TEXT =
-  "Fraud Shield is checking this call. If you are a real officer or a real person, please slowly wave your open hand in front of your face, and tell us a number we can call you back on.";
+  "Fraud Shield is checking this call. If you are real, wave your open hand in front of your face, and give us a number to call you back.";
 
 /** Lines a presenter can read aloud into the mic to play the scammer in Live mode. */
 export const LIVE_SCAMMER_LINES = [
