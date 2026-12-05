@@ -286,7 +286,7 @@ export default function GValuateApp() {
     .split("\n")
     .map((l) => l.replace(/^Caller:\s*/, "").trim())
     .filter(Boolean);
-  const STEPS = ["Asking the caller to prove they are real", "Watching and listening to the reply", "Checking with Gemini AI"];
+  const STEPS = ["Asking the caller to prove they are real", "Watching and listening to the reply", "Deciding if the call is safe"];
 
   return (
     <div className="min-h-screen bg-[#f2f2f7] text-[#1c1c1e]">
@@ -488,7 +488,7 @@ export default function GValuateApp() {
                     "Accept the call and listen to the caller.",
                     "Tap the yellow “Is this call real?” button.",
                     "Fraud Shield asks the caller out loud to wave a hand and give a call-back number, then watches and listens.",
-                    "Gemini AI and safety rules give a plain-English answer, with one-tap help.",
+                    "You get a clear answer: hang up, or it looks safe. Help is one tap away.",
                   ]
                 : [
                     mode === "live-voice"
