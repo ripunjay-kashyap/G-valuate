@@ -292,9 +292,8 @@ export default function GValuateApp() {
     <div className="min-h-screen bg-[#f2f2f7] text-[#1c1c1e]">
       <header className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 pt-4 pb-1">
         <div className="flex items-center gap-3">
-          <div className="grid h-12 w-12 place-items-center rounded-[14px] bg-gradient-to-b from-[#0a84ff] to-[#0040dd] text-white shadow-md">
-            <ShieldIcon size={26} />
-          </div>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/logo.svg" alt="G-valuate logo" width={48} height={48} className="h-12 w-12 rounded-[14px] shadow-md" />
           <div>
             <h1 className="text-[22px] font-bold leading-tight tracking-tight">G-valuate</h1>
             <p className="text-[15px] text-[#6e6e73]">Fraud Shield for &ldquo;digital arrest&rdquo; video calls</p>
