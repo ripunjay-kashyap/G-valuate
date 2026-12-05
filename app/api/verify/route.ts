@@ -1,3 +1,4 @@
+import { parseApiKeys } from "@/lib/apiKeys";
 import { analyzeWithGemini, mergeVerdicts } from "@/lib/gemini";
 import { rulesVerdict } from "@/lib/redFlags";
 import { isRateLimited, MAX_BODY_BYTES, parseVerifyRequest } from "@/lib/validate";
@@ -29,11 +30,11 @@ export async function POST(req: Request) {
   // Rules always run first, so the person still gets protected if the AI is unavailable.
   const rules = rulesVerdict(parsed.value.transcript);
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return json(rules);
+  const apiKeys = parseApiKeys(process.env);
+  if (apiKeys.length === 0) return json(rules);
 
   try {
-    const ai = await analyzeWithGemini(parsed.value, apiKey);
+    const ai = await analyzeWithGemini(parsed.value, apiKeys);
     return json(mergeVerdicts(rules, ai));
   } catch (err) {
     console.error("Gemini analysis failed, using rules only:", err instanceof Error ? err.message : err);

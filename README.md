@@ -72,7 +72,7 @@ Verdict screen + 1930 / WhatsApp / evidence  ◀──JSON──     └─ Gemi
 
 - **Framework:** Next.js (App Router), TypeScript, Tailwind CSS
 - **AI:** Google Gemini via `@google/genai`, structured JSON output (`responseSchema`), multimodal input (text + images). Primary model `gemini-3.5-flash` with automatic fallback to `gemini-3.1-flash-lite` if it is slow or rate-limited (configurable via `GEMINI_MODEL` / `GEMINI_FALLBACK_MODEL`).
-- **Voices:** The demo callers and the spoken verification challenge are pre-generated with **Gemini TTS** (`gemini-3.8-flash-tts` / `gemini-3.1-flash-tts-preview`) and served as small static audio files, so they sound real and cost nothing per check. The browser Web Speech API speaks the dynamic verdict, handles live transcription, and is the fallback voice if a clip cannot play.
+- **Voices:** The demo callers and the spoken verification challenge are pre-generated with **Gemini TTS** (`gemini-3.8-flash-tts` / `gemini-3.1-flash-tts-preview`) and served as small static audio files, so they sound real and cost nothing per check. The spoken verdicts (fake police / scam / caution / no danger) are Gemini TTS clips too. The browser Web Speech API handles live transcription and is the fallback voice if a clip cannot play.
 
 ### Project layout
 
@@ -92,6 +92,7 @@ tests/                       Vitest unit tests
 ## Security and privacy
 
 - The Gemini API key lives only in server environment variables; it is never sent to the browser.
+- **Quota safety buffer:** `GEMINI_API_KEYS` accepts keys from several Google Cloud projects. Requests rotate across them, and a key that hits its quota (HTTP 429) is skipped automatically; timeouts fall through to the fallback model, and the safety rules answer if every AI option fails.
 - `/api/verify` enforces a body size limit, at most 3 JPEG frames, a transcript length limit, strict input validation and a per-IP rate limit.
 - Nothing is stored. Frames and transcript are sent once for analysis; the evidence report is created on the user's device.
 - Security headers: `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, and a `Permissions-Policy` that limits camera, microphone and screen capture to this site.
@@ -106,7 +107,7 @@ tests/                       Vitest unit tests
 
 ```bash
 npm install
-cp .env.example .env.local   # add your GEMINI_API_KEY
+cp .env.example .env.local   # add GEMINI_API_KEY (or several in GEMINI_API_KEYS)
 npm run dev                  # http://localhost:3000
 npm test                     # unit tests
 ```

@@ -5,7 +5,6 @@ import {
   captureFrame,
   createListener,
   playClip,
-  speak,
   speechRecognitionSupported,
   stopSpeaking,
   wait,
@@ -27,6 +26,19 @@ const MODES: { id: Mode; label: string }[] = [
 ];
 
 const noopSubscribe = () => () => {};
+
+/** Pre-generated Gemini TTS clip for each kind of verdict (the on-screen text stays detailed). */
+function verdictClip(v: Verdict): string {
+  if (v.isScam) return v.headline.includes("POLICE") ? "/audio/verdict-police.m4a" : "/audio/verdict-scam.m4a";
+  return v.riskLevel === "medium" ? "/audio/verdict-caution.m4a" : "/audio/verdict-clear.m4a";
+}
+
+/** Browser-voice fallback if a clip cannot play. */
+function verdictSpeech(v: Verdict): string {
+  return v.isScam
+    ? `${v.headline} Do not send any money. Do not share any OTP. Call 1930 for help.`
+    : `${v.headline} ${v.plainEnglishReason}`;
+}
 
 export default function GValuateApp() {
   const [mode, setMode] = useState<Mode>("demo-scam");
@@ -214,12 +226,7 @@ export default function GValuateApp() {
     setVerdict(result);
     setPhase("verdict");
     setCaption("");
-    await speak(
-      result.isScam
-        ? `${result.headline} Do not send any money. Do not share any OTP. Call 1930 for help.`
-        : `${result.headline} ${result.plainEnglishReason}`,
-      "app",
-    );
+    await playClip(verdictClip(result), verdictSpeech(result), "app");
   }
 
   return (

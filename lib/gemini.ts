@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from "@google/genai";
+import { isQuotaError, keysInRotation } from "./apiKeys";
 import { CAUTION_HEADLINE, CLEAR_HEADLINE, POLICE_FACT, scamHeadline } from "./redFlags";
 import type { LivenessResult, RedFlag, RiskLevel, Verdict, VerifyRequest } from "./types";
 
@@ -61,14 +62,26 @@ interface GeminiVerdict {
   livenessResult: LivenessResult;
 }
 
-export async function analyzeWithGemini(req: VerifyRequest, apiKey: string): Promise<GeminiVerdict> {
-  let lastError: unknown;
+/**
+ * Tries the primary model on each API key (rotating), moving to the next key only when a
+ * project is out of quota. Any other failure (timeout, overload) moves on to the fallback model.
+ */
+export async function analyzeWithGemini(req: VerifyRequest, apiKeys: string[]): Promise<GeminiVerdict> {
+  let lastError: unknown = new Error("No Gemini API keys configured");
   for (const model of MODELS) {
-    try {
-      return await callModel(model, req, apiKey);
-    } catch (err) {
-      lastError = err;
-      console.error(`Gemini model ${model} failed:`, err instanceof Error ? err.message.slice(0, 200) : err);
+    const keys = keysInRotation(apiKeys);
+    for (const [i, key] of keys.entries()) {
+      try {
+        return await callModel(model, req, key);
+      } catch (err) {
+        lastError = err;
+        const quota = isQuotaError(err);
+        console.error(
+          `Gemini ${model} failed on key ${i + 1}/${keys.length}${quota ? " (quota)" : ""}:`,
+          err instanceof Error ? err.message.slice(0, 200) : err,
+        );
+        if (!quota) break;
+      }
     }
   }
   throw lastError;
