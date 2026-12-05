@@ -1,6 +1,6 @@
 # G-valuate — Fraud Shield for the "Digital Arrest" Scam
 
-**Live demo:** _add deployed link here_ · **Challenge:** PromptWars x Quad Bengaluru — *Fraud Shield: Fighting AI-Powered Scams*
+**Live demo:** https://g-valuate.vercel.app · **Challenge:** PromptWars x Quad Bengaluru — *Fraud Shield: Fighting AI-Powered Scams*
 
 > Spot it. Stop it. Before it costs anything.
 
